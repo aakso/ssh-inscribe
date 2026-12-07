@@ -1,6 +1,7 @@
 package signapi
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -65,7 +66,11 @@ func (sa *SignAPI) HandleSign(c echo.Context) error {
 	}
 	pubKey, _, _, _, err := ssh.ParseAuthorizedKey(body)
 	if err != nil {
-		err = fmt.Errorf("cannot parse public key: %w", err)
+		if keyType := keyTypeHint(body); keyType != "" {
+			err = fmt.Errorf("unsupported or malformed public key of type %q: %w", keyType, err)
+		} else {
+			err = fmt.Errorf("cannot parse public key: %w", err)
+		}
 		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 	}
 	if _, ok := pubKey.(*ssh.Certificate); ok {
@@ -212,4 +217,28 @@ func signingAlgorithm(log *logrus.Entry, opt string, ca ssh.PublicKey, allowSHA1
 func rsaBits(key ssh.PublicKey) int {
 	bits, _ := util.RSAKeyBits(key)
 	return bits
+}
+
+// keyTypeHint returns the key type token of an authorized_keys style line, or
+// "" when the body does not look like one. It is only used to make parse
+// errors readable for key types this build does not support, such as
+// post-quantum keys.
+func keyTypeHint(body []byte) string {
+	head := body
+	if len(head) > 256 {
+		head = head[:256]
+	}
+	firstLine, _, _ := bytes.Cut(head, []byte("\n"))
+	fields := bytes.Fields(firstLine)
+	// A key line has at least a type and key material; a single token is not
+	// worth naming in the error.
+	if len(fields) < 2 || len(fields[0]) > 64 {
+		return ""
+	}
+	for _, b := range fields[0] {
+		if (b < 'a' || b > 'z') && (b < '0' || b > '9') && b != '-' && b != '@' && b != '.' {
+			return ""
+		}
+	}
+	return string(fields[0])
 }

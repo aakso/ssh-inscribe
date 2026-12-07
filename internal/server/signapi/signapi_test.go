@@ -872,7 +872,7 @@ func TestSigningRefusesWeakUserKeys(t *testing.T) {
 			code int
 			msg  string
 		}{
-			{name: "dsa", key: dsaUserKey(), code: http.StatusBadRequest, msg: "public key"},
+			{name: "dsa", key: dsaUserKey(), code: http.StatusBadRequest, msg: "ssh-dss"},
 			{name: "rsa 1024", key: userKey(t, mustRSAKey(t, 1024)), code: http.StatusBadRequest, msg: "too small"},
 			{name: "rsa 2048", key: testUserPublic, code: http.StatusOK},
 			{name: "rsa 3072", key: userKey(t, mustRSAKey(t, 3072)), code: http.StatusOK},
@@ -1138,6 +1138,18 @@ func ecdsaCAPEM(t *testing.T) ([]byte, ssh.PublicKey) {
 	require.NoError(t, err)
 	pub := mustPublicKey(t, key)
 	return pem.EncodeToMemory(block), pub
+}
+
+// TestSigningUnsupportedKeyTypeMessage makes the error for key types this build
+// cannot parse, such as post-quantum ones, name the type instead of only
+// reporting a parse failure.
+func TestSigningUnsupportedKeyTypeMessage(t *testing.T) {
+	withAPI(t, func(e *echo.Echo, sa *SignAPI) {
+		token := completedToken(t, sa)
+		rec := doSign(t, e, token, []byte("ssh-mldsa87-p384 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl comment\n"), nil)
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
+		assert.Contains(t, rec.Body.String(), "ssh-mldsa87-p384")
+	})
 }
 
 func TestWarnAllowedKeyTypes(t *testing.T) {
