@@ -2,16 +2,25 @@ package keysigner
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/rsa"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/ScaleFT/sshkeys"
 	"github.com/sirupsen/logrus"
+	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
 
@@ -405,4 +414,159 @@ func BenchmarkSmartCard(b *testing.B) {
 			}
 		})
 	}
+}
+
+type fakePubKey struct{ typ string }
+
+func (f fakePubKey) Type() string                            { return f.typ }
+func (f fakePubKey) Marshal() []byte                         { return nil }
+func (f fakePubKey) Verify(_ []byte, _ *ssh.Signature) error { return nil }
+
+func TestCheckSigningKey(t *testing.T) {
+	assert.Error(t, checkSigningKey(fakePubKey{typ: util.InsecureKeyTypeDSA}), "DSA CA keys are refused")
+	assert.Error(t, checkSigningKey(mustPublicKey(t, mustRSAKey(t, 1024))), "small RSA CA keys are refused")
+	assert.NoError(t, checkSigningKey(mustPublicKey(t, mustRSAKey(t, 2048))), "RSA 2048 only warns")
+	assert.NoError(t, checkSigningKey(mustPublicKey(t, mustRSAKey(t, 3072))))
+	assert.NoError(t, checkSigningKey(mustPublicKey(t, mustECDSAKey(t, elliptic.P384()))))
+	assert.NoError(t, checkSigningKey(mustPublicKey(t, mustEd25519Key(t))))
+}
+
+func mustPublicKey(t *testing.T, priv any) ssh.PublicKey {
+	t.Helper()
+	signer, err := ssh.NewSignerFromKey(priv)
+	require.NoError(t, err)
+	return signer.PublicKey()
+}
+
+func mustRSAKey(t *testing.T, bits int) *rsa.PrivateKey {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, bits)
+	require.NoError(t, err)
+	return key
+}
+
+func mustECDSAKey(t *testing.T, curve elliptic.Curve) *ecdsa.PrivateKey {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(curve, rand.Reader)
+	require.NoError(t, err)
+	return key
+}
+
+func mustEd25519Key(t *testing.T) ed25519.PrivateKey {
+	t.Helper()
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	return key
+}
+
+// listAgent returns a fixed key list; only List is used by key discovery.
+type listAgent struct {
+	agent.Agent
+	keys []*agent.Key
+}
+
+func (l *listAgent) List() ([]*agent.Key, error) { return l.keys, nil }
+
+func TestDiscoverSigningKeyWarnsOnSmallRSA(t *testing.T) {
+	for _, tc := range []struct {
+		bits int
+		warn bool
+	}{
+		{bits: 2048, warn: true},
+		{bits: 3072, warn: false},
+	} {
+		log, hook := logtest.NewNullLogger()
+		pub := mustPublicKey(t, mustRSAKey(t, tc.bits))
+		ks := &KeySignerService{
+			log:    logrus.NewEntry(log),
+			client: &listAgent{keys: []*agent.Key{{Format: pub.Type(), Blob: pub.Marshal()}}},
+		}
+		require.True(t, ks.discoverSigningKey())
+
+		var warned bool
+		for _, e := range hook.AllEntries() {
+			if e.Level == logrus.WarnLevel && strings.Contains(e.Message, "small RSA key") {
+				warned = true
+			}
+		}
+		assert.Equal(t, tc.warn, warned, "warning for a %d bit RSA key", tc.bits)
+	}
+}
+
+func TestDiscoverSigningKeyRefusesWeakOrUnsupported(t *testing.T) {
+	edKey := mustPublicKey(t, mustEd25519Key(t))
+	weakRSA := mustPublicKey(t, mustRSAKey(t, 1024))
+	dsaBlob := ssh.Marshal(struct {
+		Type string
+		Body []byte
+	}{Type: util.InsecureKeyTypeDSA, Body: []byte{1, 2, 3}})
+
+	for _, tc := range []struct {
+		name    string
+		first   *agent.Key
+		wantMsg string
+	}{
+		{
+			name:    "small rsa",
+			first:   &agent.Key{Format: weakRSA.Type(), Blob: weakRSA.Marshal()},
+			wantMsg: "refusing signing key",
+		},
+		{
+			name:    "dsa",
+			first:   &agent.Key{Format: util.InsecureKeyTypeDSA, Blob: dsaBlob},
+			wantMsg: "cannot parse key on the agent",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			log, hook := logtest.NewNullLogger()
+			ks := &KeySignerService{
+				log: logrus.NewEntry(log),
+				client: &listAgent{keys: []*agent.Key{
+					tc.first,
+					{Format: edKey.Type(), Blob: edKey.Marshal()},
+				}},
+			}
+			assert.False(t, ks.discoverSigningKey(), "must not fall through to the next key")
+			assert.Nil(t, ks.selectedSigningKey)
+
+			var logged bool
+			for _, e := range hook.AllEntries() {
+				if e.Level == logrus.ErrorLevel && strings.Contains(e.Message, tc.wantMsg) {
+					logged = true
+				}
+			}
+			assert.True(t, logged)
+		})
+	}
+}
+
+// recordingSigner records the algorithm a signature was requested with.
+type recordingSigner struct {
+	pub   ssh.PublicKey
+	algos []string
+}
+
+func (r *recordingSigner) PublicKey() ssh.PublicKey { return r.pub }
+
+func (r *recordingSigner) Sign(_ io.Reader, _ []byte) (*ssh.Signature, error) {
+	r.algos = append(r.algos, "")
+	return &ssh.Signature{Format: r.pub.Type(), Blob: []byte{1}}, nil
+}
+
+func (r *recordingSigner) SignWithAlgorithm(_ io.Reader, _ []byte, algo string) (*ssh.Signature, error) {
+	r.algos = append(r.algos, algo)
+	return &ssh.Signature{Format: algo, Blob: []byte{1}}, nil
+}
+
+func TestSignTestUsesSHA2ForRSA(t *testing.T) {
+	rsaSigner := &recordingSigner{pub: mustPublicKey(t, mustRSAKey(t, 2048))}
+	_, err := signTest(rsaSigner, []byte("probe"))
+	require.NoError(t, err)
+	assert.Equal(t, []string{util.DefaultRSAKeyAlgorithm}, rsaSigner.algos,
+		"the readiness probe must not sign with SHA-1 on a FIPS-mode HSM")
+
+	edSigner := &recordingSigner{pub: mustPublicKey(t, mustEd25519Key(t))}
+	_, err = signTest(edSigner, []byte("probe"))
+	require.NoError(t, err)
+	assert.Equal(t, []string{""}, edSigner.algos, "non-RSA keys use their own algorithm")
 }

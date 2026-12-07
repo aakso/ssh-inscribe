@@ -1,6 +1,10 @@
 package util
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/rsa"
 	"math"
 	"testing"
 	"time"
@@ -38,12 +42,52 @@ func TestAgentLifetime(t *testing.T) {
 func TestSignatureFormatFromSigningOptionAndCA(t *testing.T) {
 	ed := mustParsePublicKey(t, "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEX4yJ7wA17a7yS1HhR0b6n5pV/9pXz5oV/1lJ2C6s1M")
 	rsaKey := mustParsePublicKey(t, "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAgQDC5Wa4fvIYDLVUVBZGBA6Cp6wGtZ6O+e0yOQNZ0RcOnq+mItEy4XkRhcRaGbkoGJpXDEfOJcUiX8CYb2hQp5ilDRxzjX/CKQlYc9XukGvYsvTTvtCkLQbz6nWVKpGLy5cYpTGfp+8HVIl9a8kuLr2ozaUZTAyGrjdPIbG2czYNUQ==")
+	ec := mustPublicKey(t, mustECDSAPrivateKey(t, elliptic.P384()))
 	assert.Equal(t, ssh.KeyAlgoED25519, SignatureFormatFromSigningOptionAndCA("", ed))
 	assert.Equal(t, ssh.KeyAlgoED25519, SignatureFormatFromSigningOptionAndCA(ssh.KeyAlgoRSASHA512, ed))
 	assert.Equal(t, DefaultRSAKeyAlgorithm, SignatureFormatFromSigningOptionAndCA("", rsaKey))
 	assert.Equal(t, ssh.KeyAlgoRSASHA512, SignatureFormatFromSigningOptionAndCA(ssh.KeyAlgoRSASHA512, rsaKey))
 	assert.Equal(t, ssh.KeyAlgoRSA, SignatureFormatFromSigningOptionAndCA(ssh.KeyAlgoRSA, rsaKey))
+	assert.Equal(t, ssh.KeyAlgoECDSA384, SignatureFormatFromSigningOptionAndCA("", ec), "ECDSA CA use their own format")
+	assert.Equal(t, ssh.KeyAlgoECDSA384, SignatureFormatFromSigningOptionAndCA(ssh.KeyAlgoRSASHA512, ec), "signing option does not apply")
 	assert.Equal(t, "opt", SignatureFormatFromSigningOptionAndCA("opt", nil))
+}
+
+func TestRSAKeyBits(t *testing.T) {
+	rsaKey := mustPublicKey(t, mustRSAPrivateKey(t, 2048))
+	ed := mustParsePublicKey(t, "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEX4yJ7wA17a7yS1HhR0b6n5pV/9pXz5oV/1lJ2C6s1M")
+	bits, ok := RSAKeyBits(rsaKey)
+	assert.True(t, ok)
+	assert.Equal(t, 2048, bits)
+	_, ok = RSAKeyBits(ed)
+	assert.False(t, ok)
+}
+
+func mustPublicKey(t *testing.T, priv any) ssh.PublicKey {
+	t.Helper()
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return signer.PublicKey()
+}
+
+func mustRSAPrivateKey(t *testing.T, bits int) *rsa.PrivateKey {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, bits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key
+}
+
+func mustECDSAPrivateKey(t *testing.T, curve elliptic.Curve) *ecdsa.PrivateKey {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(curve, rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key
 }
 
 func mustParsePublicKey(t *testing.T, s string) ssh.PublicKey {

@@ -90,7 +90,7 @@ func startServer(t *testing.T, withoutCA bool) *testEnv {
 	sa := signapi.New(
 		[]signapi.AuthenticatorListEntry{{Authenticator: am, Default: true}},
 		signer, []byte("0123456789abcdef0123456789abcdef"),
-		time.Hour, 24*time.Hour, time.Minute,
+		time.Hour, 24*time.Hour, time.Minute, signapi.Policy{},
 	)
 	e := echo.New()
 	e.GET("/version", func(c echo.Context) error { return c.String(http.StatusOK, globals.Version().String()) })
