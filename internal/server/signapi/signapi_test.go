@@ -1142,6 +1142,18 @@ func ecdsaCAPEM(t *testing.T) ([]byte, ssh.PublicKey) {
 	return pem.EncodeToMemory(block), pub
 }
 
+// TestSigningUnsupportedKeyTypeMessage makes the error for key types this build
+// cannot parse, such as post-quantum ones, name the type instead of only
+// reporting a parse failure.
+func TestSigningUnsupportedKeyTypeMessage(t *testing.T) {
+	withAPI(t, func(e *echo.Echo, sa *SignAPI) {
+		token := completedToken(t, sa)
+		rec := doSign(t, e, token, []byte("ssh-mldsa44-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl comment\n"), nil)
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
+		assert.Contains(t, rec.Body.String(), "ssh-mldsa44-ed25519")
+	})
+}
+
 func TestWarnAllowedKeyTypes(t *testing.T) {
 	hook := logtest.NewLocal(Log.Logger)
 	t.Cleanup(hook.Reset)
