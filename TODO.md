@@ -14,14 +14,6 @@ any completed login may still upload a key while none is loaded (a warning
 is logged at startup unless `certSigningKeyFingerprint` is set). Consider
 disabling API upload when the list is unset.
 
-### Reject weak user keys and SHA-1 signatures (breaking)
-
-The server signs any public key type and size the client sends, and clients
-may request `signing_option=ssh-rsa` (SHA-1 signature). Reject DSA keys and
-RSA keys below 2048 bits, and make `ssh-rsa` signatures opt-in through server
-configuration. Check first which algorithms older network devices that trust
-the CA support.
-
 ### LDAP: default for userNamePrincipalAttribute (breaking)
 
 `userNamePrincipalAttribute` is empty by default, so the username principal
@@ -73,6 +65,11 @@ limits or document a reverse proxy setup.
   `$TMPDIR/ssh-inscribe-<uid>` while the server runs, `ssh-agent` cannot
   start again until the server restarts. Create the directory when starting
   the agent.
+- `sshi req --clear` (the client's Logout path) only removes certificates for
+  the configured key type, so certificates for keys of a previous default type
+  (RSA before 0.14.0) stay on the agent until they expire. Decide whether
+  cleanup should ignore the key type (it would also remove manually added
+  certificates signed by the same CA).
 - Release workflow: the tag job pipes goreleaser's install script to `bash`,
   uses an unpinned `golang:` image and runs an unpinned `gem install`; pin
   them or move the extra tooling out of the write-permission job.
@@ -92,6 +89,13 @@ limits or document a reverse proxy setup.
 
 ## Dependencies
 
+- Post-quantum certificates: `golang.org/x/crypto` v0.60.0 with Go 1.27
+  supports OpenSSH's composite `ssh-mldsa44-ed25519` (OpenSSH 10.6+), while
+  plain ML-DSA keys (`ssh-mldsa-44/65/87`) still produce Go-only
+  `ssh-mldsa-*-cert-v01@golang.org` certificates that OpenSSH hosts cannot
+  use, and `ssh-mldsa87-p384` is not in the library yet (golang/go#83733).
+  The deny-list lets unknown types through by design; evaluate `ssh-mldsa87-p384`
+  and `sshi` ad-hoc PQ key generation once upstream support lands.
 - `github.com/gobwas/glob`: v1 is a rewrite of the matcher that filters
   certificate principals. Evaluate (differential tests against v0.2.3) before
   upgrading.
