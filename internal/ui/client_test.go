@@ -4,7 +4,9 @@ package ui
 
 import (
 	"bytes"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/base64"
@@ -49,6 +51,17 @@ type testEnv struct {
 	caPub  ssh.PublicKey
 }
 
+func newECDSACAKey(t *testing.T) ([]byte, ssh.PublicKey) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	require.NoError(t, err)
+	block, err := ssh.MarshalPrivateKey(key, "test ca")
+	require.NoError(t, err)
+	pub, err := ssh.NewPublicKey(&key.PublicKey)
+	require.NoError(t, err)
+	return pem.EncodeToMemory(block), pub
+}
+
 func newCAKey(t *testing.T) ([]byte, ssh.PublicKey) {
 	t.Helper()
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
@@ -64,6 +77,11 @@ func newCAKey(t *testing.T) ([]byte, ssh.PublicKey) {
 // CA key is loaded unless withoutCA is set.
 func startServer(t *testing.T, withoutCA bool) *testEnv {
 	t.Helper()
+	return startServerWithCA(t, withoutCA, newCAKey)
+}
+
+func startServerWithCA(t *testing.T, withoutCA bool, caKey func(*testing.T) ([]byte, ssh.PublicKey)) *testEnv {
+	t.Helper()
 	signer := keysigner.New(filepath.Join(t.TempDir(), "agent.sock"), "")
 	t.Cleanup(func() {
 		signer.Close()
@@ -72,7 +90,7 @@ func startServer(t *testing.T, withoutCA bool) *testEnv {
 	require.Eventually(t, signer.AgentPing, 10*time.Second, 50*time.Millisecond, "ssh-agent did not start")
 
 	env := &testEnv{signer: signer}
-	env.caPEM, env.caPub = newCAKey(t)
+	env.caPEM, env.caPub = caKey(t)
 	if !withoutCA {
 		require.NoError(t, signer.AddSigningKey(env.caPEM, nil, ""))
 	}
@@ -310,6 +328,43 @@ func TestLoginWithAgent(t *testing.T) {
 	c3 := env.client(t, &credentials{}, func(conf *Config) { conf.UseAgent = true })
 	require.NoError(t, c3.Logout())
 	keys, err = keyring.List()
+	require.NoError(t, err)
+	assert.Empty(t, keys)
+}
+
+// TestLoginWithECDSACAAndAgent covers certificate discovery, reuse and cleanup
+// with an ECDSA CA key.
+func TestLoginWithECDSACAAndAgent(t *testing.T) {
+	env := startServerWithCA(t, false, newECDSACAKey)
+	keyring := serveKeyring(t)
+
+	conf := func(c *Config) {
+		c.UseAgent = true
+		// the new client default
+		c.GenerateKeypairType = "ecdsa"
+	}
+	cr := &credentials{password: testPassword}
+	c := env.client(t, cr, conf)
+	require.NoError(t, c.Login())
+	require.Len(t, c.userCerts, 1)
+	assert.Equal(t, ssh.KeyAlgoECDSA384, c.userCerts[0].Key.Type())
+	assert.Equal(t, ssh.KeyAlgoECDSA384, c.userCerts[0].Signature.Format)
+	env.assertSignedByCA(t, c.userCerts[0])
+
+	// The valid certificate on the agent is discovered and reused
+	cr2 := &credentials{password: testPassword}
+	c2 := env.client(t, cr2, conf)
+	require.NoError(t, c2.Login())
+	assert.Empty(t, cr2.prompts)
+	require.Len(t, c2.userCerts, 1)
+
+	// Logout removes our key and certificate
+	c3 := env.client(t, &credentials{}, func(c *Config) {
+		c.UseAgent = true
+		c.GenerateKeypairType = "ecdsa"
+	})
+	require.NoError(t, c3.Logout())
+	keys, err := keyring.List()
 	require.NoError(t, err)
 	assert.Empty(t, keys)
 }
@@ -651,4 +706,32 @@ func TestServerMessage(t *testing.T) {
 
 	res = (&resty.Response{RawResponse: &http.Response{}}).SetBody([]byte("bad\x1b[2Jthing\n"))
 	assert.Equal(t, `bad\x1b[2Jthing`, serverMessage(res))
+}
+
+// TestStaleKeySizeDoesNotBreakLoginAndClear covers an upgrade trap: a key size that
+// only made sense for the old RSA default (SSH_INSCRIBE_GENKEY_SIZE=4096) must
+// not break logins and logouts that do not generate a key at all.
+func TestStaleKeySizeDoesNotBreakLoginAndClear(t *testing.T) {
+	env := startServer(t, false)
+	serveKeyring(t)
+	identity := filepath.Join(t.TempDir(), "id_test")
+
+	cr := &credentials{password: testPassword}
+	c := env.client(t, cr, func(conf *Config) {
+		conf.IdentityFile = identity
+		conf.WriteCert = true
+	})
+	require.NoError(t, c.Login())
+
+	cr2 := &credentials{password: testPassword}
+	c2 := env.client(t, cr2, func(conf *Config) {
+		conf.IdentityFile = identity
+		conf.GenerateKeypair = false
+		conf.GenerateKeypairType = "ecdsa"
+		conf.GenerateKeypairSize = 4096
+		conf.UseAgent = true
+	})
+	require.NoError(t, c2.Login())
+	assert.Empty(t, cr2.prompts, "no login expected while the certificate is valid")
+	require.NoError(t, c2.Logout())
 }
