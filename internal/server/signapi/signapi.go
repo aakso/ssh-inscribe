@@ -9,6 +9,7 @@ import (
 
 	"github.com/gobwas/glob"
 	"github.com/golang-jwt/jwt/v5"
+	"golang.org/x/crypto/ssh"
 
 	"github.com/aakso/ssh-inscribe/internal/auth"
 	"github.com/aakso/ssh-inscribe/internal/keysigner"
@@ -35,6 +36,17 @@ type SignAPI struct {
 	certBackdate    time.Duration
 	caChallengeKey  crypto.Signer
 	caAdmins        []glob.Glob
+	policy          Policy
+}
+
+// Policy is the server side key policy enforced at sign time.
+type Policy struct {
+	// AllowSHA1Signatures permits ssh-rsa (SHA-1) certificate signatures
+	// through signing_option. It only applies to RSA CA keys.
+	AllowSHA1Signatures bool
+	// AllowedKeyTypes restricts the accepted user key types. Empty means
+	// every type that CheckUserPublicKey accepts.
+	AllowedKeyTypes []string
 }
 
 func New(
@@ -44,6 +56,7 @@ func New(
 	defaultlife time.Duration,
 	maxlife time.Duration,
 	caChallengeLife time.Duration,
+	policy Policy,
 ) *SignAPI {
 	authMap := map[string]auth.Authenticator{}
 	for _, v := range authList {
@@ -54,6 +67,7 @@ func New(
 	if err != nil {
 		panic(err.Error())
 	}
+	warnAllowedKeyTypes(policy.AllowedKeyTypes)
 
 	return &SignAPI{
 		auth:            authMap,
@@ -64,6 +78,26 @@ func New(
 		maxCertLife:     maxlife,
 		caChallengeLife: caChallengeLife,
 		caChallengeKey:  caChallengeKey,
+		policy:          policy,
+	}
+}
+
+// warnAllowedKeyTypes logs entries that are not key type names. allowedKeyTypes
+// is compared with ssh.PublicKey.Type(), so ssh-keygen short names ("rsa") and
+// signature algorithms ("rsa-sha2-256") silently match no key at all.
+func warnAllowedKeyTypes(types []string) {
+	hints := map[string]string{
+		"rsa":                   ssh.KeyAlgoRSA,
+		"ecdsa":                 ssh.KeyAlgoECDSA384,
+		"ed25519":               ssh.KeyAlgoED25519,
+		util.InsecureKeyTypeDSA: "nothing, DSA is refused by the key policy",
+		ssh.KeyAlgoRSASHA256:    ssh.KeyAlgoRSA,
+		ssh.KeyAlgoRSASHA512:    ssh.KeyAlgoRSA,
+	}
+	for _, t := range types {
+		if hint, ok := hints[t]; ok {
+			Log.WithField("entry", t).Warnf("allowedKeyTypes holds key type names, not %q; use %q", t, hint)
+		}
 	}
 }
 

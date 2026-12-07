@@ -16,6 +16,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/aakso/ssh-inscribe/internal/config"
 )
 
 // writeCert writes a self-signed certificate for dnsName and returns the
@@ -111,4 +113,23 @@ func TestGetCertificateMapMultiple(t *testing.T) {
 			assert.Equal(t, want, leafName(t, cert), serverName)
 		}
 	}
+}
+
+func TestConfigKeyPolicyDecoding(t *testing.T) {
+	orig := *Defaults
+	t.Cleanup(func() { *Defaults = orig })
+
+	require.NoError(t, config.LoadBytes([]byte(`
+server:
+  allowSHA1Signatures: true
+  allowedKeyTypes:
+    - ecdsa-sha2-nistp384
+    - ssh-ed25519
+`)))
+	tmp, err := config.Get("server")
+	require.NoError(t, err)
+	conf, ok := tmp.(*Config)
+	require.True(t, ok)
+	assert.True(t, conf.AllowSHA1Signatures)
+	assert.Equal(t, []string{"ecdsa-sha2-nistp384", "ssh-ed25519"}, conf.AllowedKeyTypes)
 }

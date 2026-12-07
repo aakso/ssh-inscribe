@@ -1,6 +1,7 @@
 package util
 
 import (
+	"crypto/rsa"
 	"math"
 	"time"
 
@@ -10,15 +11,40 @@ import (
 // DefaultRSAKeyAlgorithm is the default algorithm with RSA keys.
 const DefaultRSAKeyAlgorithm = ssh.KeyAlgoRSASHA256
 
+// InsecureKeyTypeDSA is the ssh-dss key type name. x/crypto deprecates its own
+// constant and OpenSSH 10.0 removed DSA; the name is only needed to refuse it.
+const InsecureKeyTypeDSA = "ssh-dss"
+
+// SignatureFormatFromSigningOptionAndCA returns the signature format of a
+// certificate signed by ca. Only an RSA CA key can sign with a different
+// algorithm than its own key type, so for every other key type the signing
+// option does not apply and the CA key type is also the signature format.
 func SignatureFormatFromSigningOptionAndCA(opt string, ca ssh.PublicKey) string {
 	switch {
-	case ca != nil && ca.Type() == ssh.KeyAlgoED25519:
-		return ssh.KeyAlgoED25519
-	case ca != nil && ca.Type() == ssh.KeyAlgoRSA && opt == "":
-		return DefaultRSAKeyAlgorithm
-	default:
+	case ca == nil:
 		return opt
+	case ca.Type() == ssh.KeyAlgoRSA:
+		if opt == "" {
+			return DefaultRSAKeyAlgorithm
+		}
+		return opt
+	default:
+		return ca.Type()
 	}
+}
+
+// RSAKeyBits returns the RSA modulus size of key in bits. ok is false when key
+// is not an RSA key.
+func RSAKeyBits(key ssh.PublicKey) (bits int, ok bool) {
+	cpk, ok := key.(ssh.CryptoPublicKey)
+	if !ok {
+		return 0, false
+	}
+	rk, ok := cpk.CryptoPublicKey().(*rsa.PublicKey)
+	if !ok || rk.N == nil {
+		return 0, false
+	}
+	return rk.N.BitLen(), true
 }
 
 // maxCertTime is used for certificate timestamps beyond what time.Time can

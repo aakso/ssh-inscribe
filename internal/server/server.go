@@ -169,7 +169,10 @@ func Build() (*Server, error) {
 	}
 
 	// Signing API
-	signapi := signapi.New(authList, signer, []byte(conf.TokenSigningKey), defaultlife, maxlife, caChallengeLife)
+	signapi := signapi.New(authList, signer, []byte(conf.TokenSigningKey), defaultlife, maxlife, caChallengeLife, signapi.Policy{
+		AllowSHA1Signatures: conf.AllowSHA1Signatures,
+		AllowedKeyTypes:     conf.AllowedKeyTypes,
+	})
 	if err := signapi.RestrictCAUpload(conf.CaAdminPrincipals); err != nil {
 		return nil, fmt.Errorf("invalid caAdminPrincipals: %w", err)
 	}

@@ -2,9 +2,15 @@ package signapi
 
 import (
 	"bytes"
+	"crypto/dsa" //nolint:staticcheck // a DSA user key must be refused by the policy
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
+	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -96,6 +102,11 @@ func TestMain(m *testing.M) {
 
 func withAPI(t *testing.T, fn func(e *echo.Echo, signapi *SignAPI)) {
 	t.Helper()
+	withAPIPolicy(t, Policy{}, fn)
+}
+
+func withAPIPolicy(t *testing.T, policy Policy, fn func(e *echo.Echo, signapi *SignAPI)) {
+	t.Helper()
 	signer := keysigner.New(filepath.Join(t.TempDir(), "agent.sock"), "")
 	for range 3 {
 		if signer.AgentPing() {
@@ -116,7 +127,7 @@ func withAPI(t *testing.T, fn func(e *echo.Echo, signapi *SignAPI)) {
 		},
 	}
 	echo := echo.New()
-	signapi := New(auths, signer, signingKey, 1*time.Hour, 24*time.Hour, caChallengeLifetime)
+	signapi := New(auths, signer, signingKey, 1*time.Hour, 24*time.Hour, caChallengeLifetime, policy)
 	signapi.RegisterRoutes(echo.Group("/v1"))
 	// Give keysigner some time to initialize
 	time.Sleep(50 * time.Millisecond)
@@ -847,4 +858,301 @@ func TestConcurrentSignRequestsKeepIdentities(t *testing.T) {
 		}
 		wg.Wait() // and a burst
 	})
+}
+
+// TestSigningRefusesWeakUserKeys covers the key policy at sign time: DSA and
+// small RSA keys are refused, everything else is certified.
+func TestSigningRefusesWeakUserKeys(t *testing.T) {
+	withAPI(t, func(e *echo.Echo, sa *SignAPI) {
+		require.NoError(t, sa.signer.AddSigningKey(testCaPrivatePem, nil, ""))
+		token := completedToken(t, sa)
+
+		for _, tc := range []struct {
+			name string
+			key  []byte
+			code int
+			msg  string
+		}{
+			{name: "dsa", key: userKey(t, mustDSAKey(t)), code: http.StatusBadRequest, msg: "not accepted"},
+			{name: "rsa 1024", key: userKey(t, mustRSAKey(t, 1024)), code: http.StatusBadRequest, msg: "too small"},
+			{name: "rsa 2048", key: testUserPublic, code: http.StatusOK},
+			{name: "rsa 3072", key: userKey(t, mustRSAKey(t, 3072)), code: http.StatusOK},
+			{name: "ed25519", key: userKey(t, mustEd25519Key(t)), code: http.StatusOK},
+			{name: "ecdsa p256", key: userKey(t, mustECDSAKey(t, elliptic.P256())), code: http.StatusOK},
+			{name: "ecdsa p384", key: userKey(t, mustECDSAKey(t, elliptic.P384())), code: http.StatusOK},
+			{name: "ecdsa p521", key: userKey(t, mustECDSAKey(t, elliptic.P521())), code: http.StatusOK},
+			{name: "sk-ed25519", key: skEd25519UserKey(), code: http.StatusOK},
+			{name: "sk-ecdsa p256", key: skECDSAUserKey(t), code: http.StatusOK},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				rec := doSign(t, e, token, tc.key, nil)
+				assert.Equal(t, tc.code, rec.Code, rec.Body.String())
+				if tc.msg != "" {
+					assert.Contains(t, rec.Body.String(), tc.msg)
+				}
+			})
+		}
+	})
+}
+
+// TestSigningAllowedKeyTypes checks that allowedKeyTypes narrows the accepted
+// set but cannot re-enable a key type that is denied in code.
+func TestSigningAllowedKeyTypes(t *testing.T) {
+	withAPIPolicy(t, Policy{AllowedKeyTypes: []string{ssh.KeyAlgoED25519}}, func(e *echo.Echo, sa *SignAPI) {
+		require.NoError(t, sa.signer.AddSigningKey(testCaPrivatePem, nil, ""))
+		token := completedToken(t, sa)
+
+		rec := doSign(t, e, token, userKey(t, mustEd25519Key(t)), nil)
+		assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		rec = doSign(t, e, token, testUserPublic, nil)
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
+		assert.Contains(t, rec.Body.String(), "not allowed")
+	})
+}
+
+func TestSigningDenyListCannotBeOverridden(t *testing.T) {
+	withAPIPolicy(t, Policy{AllowedKeyTypes: []string{util.InsecureKeyTypeDSA, ssh.KeyAlgoRSA}}, func(e *echo.Echo, sa *SignAPI) {
+		require.NoError(t, sa.signer.AddSigningKey(testCaPrivatePem, nil, ""))
+		token := completedToken(t, sa)
+
+		rec := doSign(t, e, token, userKey(t, mustDSAKey(t)), nil)
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
+
+		rec = doSign(t, e, token, userKey(t, mustRSAKey(t, 1024)), nil)
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
+	})
+}
+
+// TestSigningSHAGate covers the SHA-1 certificate signature policy.
+func TestSigningSHAGate(t *testing.T) {
+	withAPI(t, func(e *echo.Echo, sa *SignAPI) {
+		require.NoError(t, sa.signer.AddSigningKey(testCaPrivatePem, nil, ""))
+		token := completedToken(t, sa)
+
+		rec := doSign(t, e, token, testUserPublic, nil)
+		require.Equal(t, http.StatusOK, rec.Code)
+		assert.Equal(t, util.DefaultRSAKeyAlgorithm, parseCert(t, rec).Signature.Format,
+			"the default option must not sign with SHA-1")
+
+		rec = doSign(t, e, token, testUserPublic, map[string]string{"signing_option": "ssh-rsa"})
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
+		assert.Contains(t, rec.Body.String(), "SHA-1")
+
+		rec = doSign(t, e, token, testUserPublic, map[string]string{"signing_option": "rsa-sha2-512"})
+		require.Equal(t, http.StatusOK, rec.Code)
+		assert.Equal(t, ssh.KeyAlgoRSASHA512, parseCert(t, rec).Signature.Format)
+
+		rec = doSign(t, e, token, testUserPublic, map[string]string{"signing_option": "bogus"})
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
+	})
+
+	withAPIPolicy(t, Policy{AllowSHA1Signatures: true}, func(e *echo.Echo, sa *SignAPI) {
+		require.NoError(t, sa.signer.AddSigningKey(testCaPrivatePem, nil, ""))
+		token := completedToken(t, sa)
+
+		rec := doSign(t, e, token, testUserPublic, map[string]string{"signing_option": "ssh-rsa"})
+		require.Equal(t, http.StatusOK, rec.Code)
+		assert.Equal(t, ssh.KeyAlgoRSA, parseCert(t, rec).Signature.Format)
+	})
+}
+
+// TestSigningWithECDSACA covers an ECDSA CA key: the signing option does not
+// apply, the certificate carries the CA's own algorithm, and the format matches
+// what the client expects for cert discovery and cleanup.
+func TestSigningWithECDSACA(t *testing.T) {
+	caPEM, caPub := ecdsaCAPEM(t)
+	withAPI(t, func(e *echo.Echo, sa *SignAPI) {
+		require.NoError(t, sa.signer.AddSigningKey(caPEM, nil, ""))
+		token := completedToken(t, sa)
+
+		for _, opt := range []string{"", "rsa-sha2-256", "rsa-sha2-512"} {
+			t.Run("option_"+opt, func(t *testing.T) {
+				rec := doSign(t, e, token, testUserPublic, map[string]string{"signing_option": opt})
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+				cert := parseCert(t, rec)
+				assert.Equal(t, ssh.KeyAlgoECDSA384, cert.Signature.Format)
+				assert.Equal(t, caPub.Type(), cert.SignatureKey.Type())
+				assert.NoError(t, (&ssh.CertChecker{SupportedCriticalOptions: []string{"test"}}).CheckCert(cert.ValidPrincipals[0], cert))
+				assert.Equal(t, cert.Signature.Format, util.SignatureFormatFromSigningOptionAndCA(opt, caPub))
+			})
+		}
+	})
+}
+
+func TestSigningAlgorithm(t *testing.T) {
+	caSigner, err := ssh.ParsePrivateKey(testCaPrivatePem)
+	require.NoError(t, err)
+	rsaCA := caSigner.PublicKey()
+	ecCA := mustPublicKey(t, mustECDSAKey(t, elliptic.P384()))
+	edCA := mustPublicKey(t, mustEd25519Key(t))
+
+	for _, tc := range []struct {
+		name string
+		opt  string
+		ca   ssh.PublicKey
+		want string
+		ok   bool
+	}{
+		{name: "rsa default", ca: rsaCA, want: util.DefaultRSAKeyAlgorithm, ok: true},
+		{name: "rsa sha1 refused", opt: ssh.KeyAlgoRSA, ca: rsaCA, ok: false},
+		{name: "rsa sha512", opt: ssh.KeyAlgoRSASHA512, ca: rsaCA, want: ssh.KeyAlgoRSASHA512, ok: true},
+		{name: "invalid option", opt: "bogus", ca: rsaCA, ok: false},
+		{name: "ecdsa default", ca: ecCA, want: "", ok: true},
+		{name: "ecdsa ignores option", opt: ssh.KeyAlgoRSASHA512, ca: ecCA, want: "", ok: true},
+		{name: "ed25519 default", ca: edCA, want: "", ok: true},
+		{name: "ed25519 ignores option", opt: ssh.KeyAlgoRSA, ca: edCA, want: "", ok: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := signingAlgorithm(Log, tc.opt, tc.ca, false)
+			if !tc.ok {
+				assert.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func completedToken(t *testing.T, sa *SignAPI) string {
+	t.Helper()
+	actx := fakeAuthContext
+	actx.Status = auth.StatusCompleted
+	token, err := sa.makeToken(&actx).SignedString(sa.tkey)
+	require.NoError(t, err)
+	return token
+}
+
+func doSign(t *testing.T, e *echo.Echo, token string, pub []byte, query map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
+	u, err := url.Parse("/v1/sign")
+	require.NoError(t, err)
+	q := u.Query()
+	for k, v := range query {
+		q.Set(k, v)
+	}
+	u.RawQuery = q.Encode()
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, u.String(), bytes.NewBuffer(pub))
+	req.Header.Set("X-Auth", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+	return rec
+}
+
+func parseCert(t *testing.T, rec *httptest.ResponseRecorder) *ssh.Certificate {
+	t.Helper()
+	raw, _, _, _, err := ssh.ParseAuthorizedKey(rec.Body.Bytes())
+	require.NoError(t, err)
+	cert, ok := raw.(*ssh.Certificate)
+	require.True(t, ok, "expected a certificate")
+	return cert
+}
+
+// uncompressedPoint returns the SEC 1 uncompressed encoding of an ECDSA public
+// key, as used in sk-ecdsa key blobs.
+func uncompressedPoint(t *testing.T, key *ecdsa.PrivateKey) []byte {
+	t.Helper()
+	ecdhKey, err := key.ECDH()
+	require.NoError(t, err)
+	return ecdhKey.PublicKey().Bytes()
+}
+
+// skEd25519UserKey and skECDSAUserKey build authorized_keys lines for
+// hardware-backed keys. The key material is synthetic but parses and is
+// certified like a real one, which exercises the accepted FIDO key types.
+func skEd25519UserKey() []byte {
+	blob := ssh.Marshal(struct {
+		Name        string
+		Key         []byte
+		Application string
+	}{
+		Name:        "sk-ssh-ed25519@openssh.com",
+		Key:         bytes.Repeat([]byte{7}, 32),
+		Application: "ssh:",
+	})
+	return []byte("sk-ssh-ed25519@openssh.com " + base64.StdEncoding.EncodeToString(blob) + " sk\n")
+}
+
+func skECDSAUserKey(t *testing.T) []byte {
+	t.Helper()
+	key := mustECDSAKey(t, elliptic.P256())
+	blob := ssh.Marshal(struct {
+		Name        string
+		Curve       string
+		Key         []byte
+		Application string
+	}{
+		Name:        "sk-ecdsa-sha2-nistp256@openssh.com",
+		Curve:       "nistp256",
+		Key:         uncompressedPoint(t, key),
+		Application: "ssh:",
+	})
+	return []byte("sk-ecdsa-sha2-nistp256@openssh.com " + base64.StdEncoding.EncodeToString(blob) + " sk\n")
+}
+
+func userKey(t *testing.T, priv any) []byte {
+	t.Helper()
+	return ssh.MarshalAuthorizedKey(mustPublicKey(t, priv))
+}
+
+func mustPublicKey(t *testing.T, priv any) ssh.PublicKey {
+	t.Helper()
+	signer, err := ssh.NewSignerFromKey(priv)
+	require.NoError(t, err)
+	return signer.PublicKey()
+}
+
+func mustEd25519Key(t *testing.T) ed25519.PrivateKey {
+	t.Helper()
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	return key
+}
+
+func mustECDSAKey(t *testing.T, curve elliptic.Curve) *ecdsa.PrivateKey {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(curve, rand.Reader)
+	require.NoError(t, err)
+	return key
+}
+
+func mustRSAKey(t *testing.T, bits int) *rsa.PrivateKey {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, bits)
+	require.NoError(t, err)
+	return key
+}
+
+func mustDSAKey(t *testing.T) *dsa.PrivateKey {
+	t.Helper()
+	var params dsa.Parameters
+	require.NoError(t, dsa.GenerateParameters(&params, rand.Reader, dsa.L1024N160))
+	key := &dsa.PrivateKey{PublicKey: dsa.PublicKey{Parameters: params}}
+	require.NoError(t, dsa.GenerateKey(key, rand.Reader))
+	return key
+}
+
+func ecdsaCAPEM(t *testing.T) ([]byte, ssh.PublicKey) {
+	t.Helper()
+	key := mustECDSAKey(t, elliptic.P384())
+	block, err := ssh.MarshalPrivateKey(key, "")
+	require.NoError(t, err)
+	pub := mustPublicKey(t, key)
+	return pem.EncodeToMemory(block), pub
+}
+
+func TestWarnAllowedKeyTypes(t *testing.T) {
+	hook := logtest.NewLocal(Log.Logger)
+	t.Cleanup(hook.Reset)
+
+	warnAllowedKeyTypes([]string{"rsa", "ecdsa-sha2-nistp384", ssh.KeyAlgoRSASHA512, "rsa-sha2-256"})
+	var entries []string
+	for _, e := range hook.AllEntries() {
+		if v, ok := e.Data["entry"]; ok {
+			entries = append(entries, v.(string))
+		}
+	}
+	assert.ElementsMatch(t, []string{"rsa", ssh.KeyAlgoRSASHA512, "rsa-sha2-256"}, entries,
+		"only entries that are not key type names warn")
 }
