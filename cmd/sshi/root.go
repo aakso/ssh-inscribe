@@ -258,7 +258,7 @@ func init() {
 			// Opinionated set, non-exhaustive
 			sizes = []string{"3072", "4096", "8192"}
 		case "ecdsa":
-			sizes = []string{"256", "384", "521"}
+			sizes = []string{"384", "521"}
 		}
 		return sizes, cobra.ShellCompDirectiveNoFileComp
 	})
