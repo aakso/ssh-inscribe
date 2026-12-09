@@ -122,7 +122,7 @@ func (ks *KeySignerService) discoverSigningKey() bool {
 		if bits, ok := util.RSAKeyBits(pub); ok && bits < recommendedSigningRSAKeyBits {
 			ks.log.WithField("bits", bits).
 				WithField("fingerprint", fingerprint).
-				Warn("signing key is a small RSA key, 3072 bits or more is recommended")
+				Warnf("signing key is a small RSA key, %d bits or more is recommended", recommendedSigningRSAKeyBits)
 		}
 		if ks.preferredSigningKeyHash != "" {
 			ks.log.WithField("fingerprint", fingerprint).Info("configured key found")
