@@ -19,6 +19,7 @@ Feedback would be appreciated.
         - [LDAP](#ldap)
         - [OpenID Connect](#openid-connect)
         - [HSM](#hsm)
+        - [Cryptography](#cryptography)
     - [Development](#development)
 
 <!-- /TOC -->
@@ -125,10 +126,11 @@ Refer to `sshd_options` man page and look for `TrustedUserCAKeys` and
 `AuthorizedPrincipalsFile` options.
 
 Always restrict which principals are accepted (`principals=` or
-`AuthorizedPrincipalsFile`). Note that OpenSSH (up to at least 10.2) splits
-certificate principals on commas when matching a `principals=` option, so
-the server never issues principals that contain commas or control
-characters: they are dropped from the certificate and a warning is logged.
+`AuthorizedPrincipalsFile`). Before OpenSSH 10.3, `authorized_keys` split
+certificate principals on commas when matching a `principals=` option
+(CVE-2026-35414), so the server never issues principals that contain commas or
+control characters: they are dropped from the certificate and a warning is
+logged.
 
 Certificates are valid from one minute before they are issued, so hosts whose
 clock is slightly behind accept them. Set `certBackdate` (`0` to disable) to
@@ -306,6 +308,93 @@ items to address before relying on OIDC in production.
 
 ### HSM
 TODO
+
+### Cryptography
+ssh-inscribe issues SSH certificates, so the key policy it enforces is
+deliberately narrower than what OpenSSH accepts.
+
+**User keys.** DSA user keys are refused (OpenSSH 10.0 removed DSA) and RSA
+keys must be at least 2048 bits, which is stricter than sshd's
+`RequiredRSASize` default of 1024. Ed25519, ECDSA (P-256, P-384, P-521) and
+FIDO (`sk-ssh-ed25519@openssh.com`, `sk-ecdsa-sha2-nistp256@openssh.com`) keys
+are accepted, and so is any other key type the `golang.org/x/crypto/ssh` build
+in use can parse. The checks run when a certificate is requested:
+certificates already issued keep working until they expire, while a DSA or
+sub-2048-bit RSA key is refused on its next request.
+
+Set `allowedKeyTypes` in the server configuration to accept only selected
+types:
+```
+server:
+  allowedKeyTypes:
+  - ecdsa-sha2-nistp384
+  - ecdsa-sha2-nistp521
+  - ssh-rsa
+```
+Entries are the key type names as they appear in `authorized_keys`, compared
+exactly: `ssh-rsa`, not `rsa` or `rsa-sha2-256`. The server warns at startup
+about common mistakes of that kind, but an arbitrary typo silently matches no
+key, and the list cannot set key sizes: allowing `ssh-rsa` permits any RSA key
+of 2048 bits or more, which is weaker than a CNSA 1.0 baseline (RSA >= 3072).
+The list only narrows the policy; it cannot re-enable DSA or small RSA keys,
+and an empty list accepts every type that is not denied in code.
+
+**Certificate signatures.** With an RSA CA key, certificates are signed with
+`rsa-sha2-256` by default; `sshi --signing-option rsa-sha2-512` selects SHA-512.
+SHA-1 signatures (`--signing-option ssh-rsa` / `signing_option=ssh-rsa`) are
+refused unless `allowSHA1Signatures: true` is set, which only helps hosts older
+than OpenSSH 8.2 (later versions reject SHA-1 CA signatures by default). With a
+non-RSA CA key the CA key's own algorithm is always used: an RSA signing option
+is logged and ignored, while an unrecognized value is rejected.
+
+**CA key.** ECDSA P-384 is the recommended key type for a new CA:
+```
+ssh-keygen -t ecdsa -b 384 -f ca_key
+```
+It is accepted by every host running OpenSSH 5.7 or later, works with
+practically every PKCS#11 HSM, provides the 192-bit security level that current
+guidance recommends for long-lived CA keys, and is also the type `sshi` uses
+for its ad-hoc user keys.
+
+Ed25519 (`ssh-keygen -t ed25519 -f ca_key`) is fully supported and is a good
+choice when the CA key lives in a software key file: EdDSA derives its
+signature nonces deterministically, so a weak random source cannot leak the CA
+key, and its keys and certificates are smaller. Prefer P-384 over Ed25519 when
+the key lives in an HSM or smart card: `ssh-agent` loads Ed25519 keys from
+PKCS#11 tokens only since OpenSSH 10.1 (PIN handling was fixed in 10.3), it
+needs PKCS#11 v3 token support, and many tokens, including Nitrokey HSM 2 and
+FIPS-mode cloud HSMs, do not support Ed25519 at all.
+
+RSA CA keys also work; hosts need OpenSSH 7.2 or later for SHA-2 CA
+signatures. RSA below 3072 bits logs a warning and below 2048 bits is refused,
+as are DSA CA keys. Always set `certSigningKeyFingerprint` so that only that
+key can be loaded. The CA key type does not restrict user key types, and
+changing it means a new CA key: let hosts trust both public keys until
+certificates from the old one have expired.
+
+**OpenSSH defaults.** In December 2026 the OpenSSH development tree switched
+the `ssh-keygen` default from Ed25519 to ECDSA P-384; no release contains it
+yet (10.6p2 is the latest). `sshi` follows that default for its ad-hoc keys:
+`--keytype ecdsa`, 384 bits. Existing Ed25519 keys keep working and need no
+rotation; use `--keytype ed25519` if the hosts you reach restrict
+`PubkeyAcceptedAlgorithms` to Ed25519. If you set `SSH_INSCRIBE_GENKEY_SIZE`
+for RSA before 0.14.0, set `SSH_INSCRIBE_GENKEY_TYPE=rsa` as well.
+
+**Post-quantum.** What can be certified depends on the
+`golang.org/x/crypto/ssh` build. This release pins v0.58.0 and, built with Go
+1.27, parses the plain ML-DSA key types (`ssh-mldsa-44/65/87`); certificates
+for them use the `ssh-mldsa-*-cert-v01@golang.org` types, which only Go
+implementations understand, so OpenSSH hosts cannot use them. OpenSSH's
+composite `ssh-mldsa44-ed25519`, which OpenSSH 10.6 accepts, needs
+`x/crypto` v0.60.0; `ssh-mldsa87-p384` is not in the library yet. See
+`TODO.md`.
+
+Client and server are protected in transit independently of certificate
+algorithms: a direct HTTPS connection negotiates TLS 1.3 with Go's
+`X25519MLKEM768` hybrid key exchange (unless a TLS terminating proxy sits in
+front), so credentials and uploaded CA keys are not exposed to
+harvest-now-decrypt-later. SSH sessions to hosts use OpenSSH's own post-quantum
+key exchange.
 
 ## Development
 `make check` runs formatting checks, lint (also for Windows), tests and

@@ -103,23 +103,63 @@ func (ks *KeySignerService) discoverSigningKey() bool {
 		return false
 	}
 	for _, key := range keys {
-		if ks.preferredSigningKeyHash != "" {
-			if ssh.FingerprintSHA256(key) == ks.preferredSigningKeyHash {
-				ks.log.WithField("fingerprint", ssh.FingerprintSHA256(key)).Info("configured key found")
-				ks.selectedSigningKey = key
-				return true
-			}
+		if ks.preferredSigningKeyHash != "" && ssh.FingerprintSHA256(key) != ks.preferredSigningKeyHash {
 			ks.log.WithField("fingerprint", ssh.FingerprintSHA256(key)).Debug("skipping key, fingerprint doesn't match")
+			continue
+		}
+		fingerprint := ssh.FingerprintSHA256(key)
+		pub, err := ssh.ParsePublicKey(key.Blob)
+		if err != nil {
+			ks.log.WithError(err).WithField("fingerprint", fingerprint).Error("cannot parse key on the agent")
+			return false
+		}
+		if err := checkSigningKey(pub); err != nil {
+			// Do not fall through to the next key: that would silently pick a
+			// different CA key than the one that was configured or loaded.
+			ks.log.WithError(err).WithField("fingerprint", fingerprint).Error("refusing signing key")
+			return false
+		}
+		if bits, ok := util.RSAKeyBits(pub); ok && bits < recommendedSigningRSAKeyBits {
+			ks.log.WithField("bits", bits).
+				WithField("fingerprint", fingerprint).
+				Warnf("signing key is a small RSA key, %d bits or more is recommended", recommendedSigningRSAKeyBits)
+		}
+		if ks.preferredSigningKeyHash != "" {
+			ks.log.WithField("fingerprint", fingerprint).Info("configured key found")
 		} else {
 			// Take the first key if there is no preference
-			ks.log.WithField("fingerprint", ssh.FingerprintSHA256(key)).
+			ks.log.WithField("fingerprint", fingerprint).
 				Warning("first key selected, consider setting key fingerprint in configuration")
-			ks.selectedSigningKey = key
-			return true
 		}
+		ks.selectedSigningKey = key
+		return true
 	}
-	ks.log.Warning("there are no keys on the agent")
+	if len(keys) == 0 {
+		ks.log.Warning("there are no keys on the agent")
+	} else {
+		ks.log.Warning("no acceptable signing key on the agent")
+	}
 	return false
+}
+
+const (
+	// minSigningRSAKeyBits is the smallest RSA CA key that is accepted.
+	minSigningRSAKeyBits = 2048
+	// recommendedSigningRSAKeyBits is the size below which a warning is logged.
+	recommendedSigningRSAKeyBits = 3072
+)
+
+// checkSigningKey refuses CA keys that current OpenSSH implementations cannot
+// use. Weak RSA keys only warn when the key is selected; see
+// minSigningRSAKeyBits.
+func checkSigningKey(key ssh.PublicKey) error {
+	if key.Type() == util.InsecureKeyTypeDSA {
+		return errors.New("DSA signing keys are not supported: DSA was removed in OpenSSH 10.0")
+	}
+	if bits, ok := util.RSAKeyBits(key); ok && bits < minSigningRSAKeyBits {
+		return fmt.Errorf("RSA signing key of %d bits is too small, the minimum is %d bits", bits, minSigningRSAKeyBits)
+	}
+	return nil
 }
 
 func (ks *KeySignerService) Ready() bool {
@@ -273,13 +313,17 @@ func (ks *KeySignerService) AddSigningKey(encodedKey []byte, passphrase []byte, 
 	if err != nil {
 		return fmt.Errorf("cannot add signing key: %w", err)
 	}
+	signer, err := ssh.NewSignerFromKey(key)
+	if err != nil {
+		return fmt.Errorf("cannot add signing key: %w", err)
+	}
+	pubKey := signer.PublicKey()
+	if err := checkSigningKey(pubKey); err != nil {
+		return fmt.Errorf("cannot add signing key: %w", err)
+	}
 	// check that fingerprint matches if it is set
 	if ks.preferredSigningKeyHash != "" {
-		signer, err := ssh.NewSignerFromKey(key)
-		if err != nil {
-			return fmt.Errorf("cannot add signing key: %w", err)
-		}
-		if ssh.FingerprintSHA256(signer.PublicKey()) != ks.preferredSigningKeyHash {
+		if ssh.FingerprintSHA256(pubKey) != ks.preferredSigningKeyHash {
 			return errors.New("signing key fingerprint doesn't match the configured value")
 		}
 	}
@@ -487,7 +531,7 @@ func (ks *KeySignerService) workerSignTest() {
 		return
 	}
 	data := util.RandBytes(32)
-	if _, err := signer.Sign(rand.Reader, data); err != nil {
+	if _, err := signTest(signer, data); err != nil {
 		// Assume PKCS#11 session is somehow broken on the agent, signal worker to reinsert
 		if ks.pkcs11Provider != "" && ks.isKnownSmartCardKey(ks.selectedSigningKey) {
 			ks.pkcs11SessionLost = true
@@ -497,6 +541,18 @@ func (ks *KeySignerService) workerSignTest() {
 	} else {
 		ks.signTestFailed = false
 	}
+}
+
+// signTest signs random data as the periodic readiness probe. An RSA key is
+// signed with SHA-2: the agent's default for RSA is SHA-1, which FIPS-mode
+// HSMs refuse to sign and which no certificate issued by this server uses.
+func signTest(signer ssh.Signer, data []byte) (*ssh.Signature, error) {
+	if signer.PublicKey().Type() == ssh.KeyAlgoRSA {
+		if algoSigner, ok := signer.(ssh.AlgorithmSigner); ok {
+			return algoSigner.SignWithAlgorithm(rand.Reader, data, util.DefaultRSAKeyAlgorithm)
+		}
+	}
+	return signer.Sign(rand.Reader, data)
 }
 
 func (ks *KeySignerService) workerAgentCheck() {

@@ -43,6 +43,8 @@ type Config struct {
 	CertSigningKeyFingerprint string        `yaml:"certSigningKeyFingerprint"`
 	CaAdminPrincipals         []string      `yaml:"caAdminPrincipals"`
 	TokenSigningKey           string        `yaml:"tokenSigningKey"`
+	AllowedKeyTypes           []string      `yaml:"allowedKeyTypes"`
+	AllowSHA1Signatures       bool          `yaml:"allowSHA1Signatures"`
 }
 
 var Defaults = &Config{
@@ -69,6 +71,8 @@ var Defaults = &Config{
 	CertSigningKeyFingerprint: "",
 	CaAdminPrincipals:         []string{},
 	TokenSigningKey:           "",
+	AllowedKeyTypes:           []string{},
+	AllowSHA1Signatures:       false,
 }
 
 // defaultAgentSocket keeps the socket of packaged builds in their state

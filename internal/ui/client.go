@@ -3,6 +3,8 @@ package ui
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/tls"
@@ -52,7 +54,10 @@ const (
 
 	FederatedAuthenticatorPollInterval = 3
 
-	DefaultGenerateKeypairSize = 2048
+	// DefaultECDSABits and DefaultRSABits are the ad-hoc key sizes used when no
+	// size is configured. They match OpenSSH's ssh-keygen defaults.
+	DefaultECDSABits = 384
+	DefaultRSABits   = 3072
 )
 
 const spinner = `\|/-`
@@ -294,11 +299,11 @@ func (c *Client) addCAKey() error {
 	return nil
 }
 
-// marshalPrivateKey encodes ed25519 keys as openssh-key-v1, the only format
-// OpenSSH supports for them, and other keys as PEM.
+// marshalPrivateKey encodes ed25519 and ECDSA keys as openssh-key-v1, the only
+// format OpenSSH supports for ed25519, and other keys as PEM.
 func marshalPrivateKey(key any) ([]byte, error) {
 	switch key.(type) {
-	case ed25519.PrivateKey, *ed25519.PrivateKey:
+	case ed25519.PrivateKey, *ed25519.PrivateKey, *ecdsa.PrivateKey:
 		block, err := ssh.MarshalPrivateKey(key, "")
 		if err != nil {
 			return nil, err
@@ -374,6 +379,33 @@ func (c *Client) sendChallengeResponse() error {
 	return nil
 }
 
+// GeneratedKeyType returns the SSH public key type of the ad-hoc keypair, for
+// example "ecdsa-sha2-nistp384" or "ssh-rsa". It is empty when no keypair type
+// is configured.
+func (c *Config) GeneratedKeyType() (string, error) {
+	switch strings.ToLower(c.GenerateKeypairType) {
+	case "":
+		return "", nil
+	case "rsa":
+		return ssh.KeyAlgoRSA, nil
+	case "ed25519":
+		return ssh.KeyAlgoED25519, nil
+	case "ecdsa":
+		switch c.GenerateKeypairSize {
+		case 0, DefaultECDSABits:
+			return ssh.KeyAlgoECDSA384, nil
+		case 256:
+			return ssh.KeyAlgoECDSA256, nil
+		case 521:
+			return ssh.KeyAlgoECDSA521, nil
+		default:
+			return "", fmt.Errorf("invalid ECDSA key size %d, valid sizes are 256, 384 and 521 (the default key type is now ecdsa, use --keytype rsa for an RSA key)", c.GenerateKeypairSize)
+		}
+	default:
+		return "", fmt.Errorf("invalid keypair type %q, valid types are ecdsa, ed25519 and rsa", c.GenerateKeypairType)
+	}
+}
+
 // generate generates an ad-hoc keypair.
 func (c *Client) generate() error {
 	var (
@@ -382,30 +414,61 @@ func (c *Client) generate() error {
 	)
 	log := Log.WithField("action", "generate").
 		WithField("type", c.Config.GenerateKeypairType)
-	size := c.Config.GenerateKeypairSize
-	if size == 0 {
-		size = DefaultGenerateKeypairSize
+	keyType, err := c.Config.GeneratedKeyType()
+	if err != nil {
+		return err
 	}
-	switch strings.ToLower(c.Config.GenerateKeypairType) {
-	case "rsa":
+	size := c.Config.GenerateKeypairSize
+	switch keyType {
+	case ssh.KeyAlgoRSA:
+		if size == 0 {
+			size = DefaultRSABits
+		}
+		if size < auth.MinUserRSAKeyBits {
+			return fmt.Errorf("RSA key size %d is below the minimum of %d bits the server accepts", size, auth.MinUserRSAKeyBits)
+		}
 		log = log.WithField("size", size)
 		key, err = rsa.GenerateKey(rand.Reader, size)
 		if err != nil {
 			return fmt.Errorf("could not generate RSA key: %w", err)
 		}
-	case "ed25519":
+	case ssh.KeyAlgoED25519:
 		log = log.WithField("size", ed25519.PrivateKeySize)
+		if size != 0 {
+			log.Warn("key size does not apply to ed25519 keys, ignoring")
+		}
 		_, edKey, err := ed25519.GenerateKey(rand.Reader)
 		if err != nil {
-			return fmt.Errorf("could not generate RSA key: %w", err)
+			return fmt.Errorf("could not generate ed25519 key: %w", err)
 		}
 		// Workaround: store ed25519 as pointer to slice as that is what
 		// golang.org/x/crypto/ssh parsing functions return
 		key = &edKey
+	case ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521:
+		curve := keypairCurve(keyType)
+		log = log.WithField("size", curve.Params().BitSize)
+		key, err = ecdsa.GenerateKey(curve, rand.Reader)
+		if err != nil {
+			return fmt.Errorf("could not generate ECDSA key: %w", err)
+		}
+	default:
+		return fmt.Errorf("unsupported keypair type %q", keyType)
 	}
 	log.Debug("generated keypair")
 	c.userPrivateKey = key
 	return nil
+}
+
+// keypairCurve returns the curve for an ECDSA key type.
+func keypairCurve(keyType string) elliptic.Curve {
+	switch keyType {
+	case ssh.KeyAlgoECDSA256:
+		return elliptic.P256()
+	case ssh.KeyAlgoECDSA521:
+		return elliptic.P521()
+	default:
+		return elliptic.P384()
+	}
 }
 
 func (c *Client) windowsStoreInAgentWorkaround(addedKey *agent.AddedKey) error {
@@ -971,7 +1034,16 @@ func (c *Client) connectAgent() error {
 func (c *Client) discoverCertFromAgent() error {
 	log := Log.WithField("action", "discoverCertFromAgent")
 	log.Debug("discovering certificates from the agent")
-	err := iterAgentKeys(c.agentClient, func(key ssh.PublicKey, _ string) error {
+	// Only clients that generate a key filter by its type. A key size left over
+	// from a previous key type must not break logins that never generate a key.
+	var keyType string
+	var err error
+	if c.Config.GenerateKeypair {
+		if keyType, err = c.Config.GeneratedKeyType(); err != nil {
+			return err
+		}
+	}
+	err = iterAgentKeys(c.agentClient, func(key ssh.PublicKey, _ string) error {
 		cert, _ := key.(*ssh.Certificate)
 		if cert == nil {
 			return nil
@@ -989,8 +1061,8 @@ func (c *Client) discoverCertFromAgent() error {
 				Debug("cert valid but has different signature format")
 			return nil
 		}
-		if c.Config.GenerateKeypair && cert.Key.Type() != "ssh-"+c.Config.GenerateKeypairType {
-			log.WithField("chosen_key_type", c.Config.GenerateKeypairType).
+		if keyType != "" && cert.Key.Type() != keyType {
+			log.WithField("chosen_key_type", keyType).
 				Debug("cert valid but has different key type")
 			return nil
 		}
@@ -1008,9 +1080,16 @@ func (c *Client) deleteCertsFromAgent() error {
 	log := Log.WithField("action", "deleteCertsFromAgent")
 	log.Debug("deleting certificates from the agent")
 
+	var keyType string
+	var err error
+	if c.Config.GenerateKeypair {
+		if keyType, err = c.Config.GeneratedKeyType(); err != nil {
+			return err
+		}
+	}
 	var removeCerts []*ssh.Certificate
 	keyReferences := make(map[string]int)
-	err := iterAgentKeys(c.agentClient, func(key ssh.PublicKey, _ string) error {
+	err = iterAgentKeys(c.agentClient, func(key ssh.PublicKey, _ string) error {
 		cert, _ := key.(*ssh.Certificate)
 		if cert == nil {
 			return nil
@@ -1022,7 +1101,7 @@ func (c *Client) deleteCertsFromAgent() error {
 		if cert.Signature.Format != util.SignatureFormatFromSigningOptionAndCA(c.Config.SigningOption, c.ca) {
 			return nil
 		}
-		if c.Config.GenerateKeypair && cert.Key.Type() != "ssh-"+c.Config.GenerateKeypairType {
+		if keyType != "" && cert.Key.Type() != keyType {
 			return nil
 		}
 		removeCerts = append(removeCerts, cert)

@@ -110,11 +110,15 @@ func runExecCommand(args []string) error {
 			_ = conn.Close()
 		}()
 		targetAgent := agent.NewClient(conn)
+		keyType, err := ClientConfig.GeneratedKeyType()
+		if err != nil {
+			return err
+		}
 		adhoc = startAdhocAgent(ln, filteringagent.New(
 			targetAgent,
 			ca,
 			util.SignatureFormatFromSigningOptionAndCA(c.Config.SigningOption, ca),
-			"ssh-"+ClientConfig.GenerateKeypairType))
+			keyType))
 		if err := os.Setenv("SSH_AUTH_SOCK", adHocAgentSock); err != nil {
 			return err
 		}
