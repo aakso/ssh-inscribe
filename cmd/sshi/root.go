@@ -24,8 +24,8 @@ var ClientConfig = &ui.Config{
 	UseAgent:            true,
 	Timeout:             2 * time.Second,
 	Retries:             3,
-	GenerateKeypairType: "rsa",
-	GenerateKeypairSize: 2048,
+	GenerateKeypairType: "ecdsa",
+	GenerateKeypairSize: 0,
 }
 var logLevel = "info"
 
@@ -236,9 +236,9 @@ func init() {
 		"keytype",
 		"t",
 		ClientConfig.GenerateKeypairType,
-		"Set ad-hoc keypair type. Valid values: rsa, ed25519 ($SSH_INSCRIBE_GENKEY_TYPE)",
+		"Set ad-hoc keypair type. Valid values: ecdsa, ed25519, rsa ($SSH_INSCRIBE_GENKEY_TYPE)",
 	)
-	_ = RootCmd.RegisterFlagCompletionFunc("keytype", cobra.FixedCompletions([]string{"rsa", "ed25519"}, cobra.ShellCompDirectiveNoFileComp))
+	_ = RootCmd.RegisterFlagCompletionFunc("keytype", cobra.FixedCompletions([]string{"ecdsa", "ed25519", "rsa"}, cobra.ShellCompDirectiveNoFileComp))
 
 	if ks := os.Getenv("SSH_INSCRIBE_GENKEY_SIZE"); ks != "" {
 		size, _ := strconv.ParseInt(ks, 10, 0)
@@ -249,13 +249,16 @@ func init() {
 		"keysize",
 		"b",
 		ClientConfig.GenerateKeypairSize,
-		"Set ad-hoc keypair size. Only valid for RSA keytype ($SSH_INSCRIBE_GENKEY_SIZE)",
+		"Set ad-hoc keypair size: bits for RSA and ECDSA keytypes. Default: 384 for ecdsa, 3072 for rsa ($SSH_INSCRIBE_GENKEY_SIZE)",
 	)
 	_ = RootCmd.RegisterFlagCompletionFunc("keysize", func(_ *cobra.Command, _ []string, _ string) ([]string, cobra.ShellCompDirective) {
 		var sizes []string
-		if ClientConfig.GenerateKeypairType == "rsa" {
+		switch strings.ToLower(ClientConfig.GenerateKeypairType) {
+		case "rsa":
 			// Opinionated set, non-exhaustive
-			sizes = []string{"2048", "3072", "4096", "8192"}
+			sizes = []string{"3072", "4096", "8192"}
+		case "ecdsa":
+			sizes = []string{"384", "521"}
 		}
 		return sizes, cobra.ShellCompDirectiveNoFileComp
 	})
@@ -268,8 +271,8 @@ func init() {
 		"signing-option",
 		"o",
 		ClientConfig.SigningOption,
-		"Optional flag to be used in signing. This is only used if the CA's key is RSA. ($SSH_INSCRIBE_SIGNING_OPTION)\n"+
-			"If not, this option is silently ignored. Valid values: rsa-sha2-256, rsa-sha2-512, and ssh-rsa",
+		"Optional flag to be used in signing. Only used if the CA's key is RSA; otherwise it is logged and ignored. ($SSH_INSCRIBE_SIGNING_OPTION)\n"+
+			"Valid values: rsa-sha2-256, rsa-sha2-512, and ssh-rsa. Servers refuse ssh-rsa (SHA-1) unless configured to allow it",
 	)
 	_ = RootCmd.RegisterFlagCompletionFunc("signing-option", cobra.FixedCompletions([]string{"rsa-sha2-256", "rsa-sha2-512", "ssh-rsa"}, cobra.ShellCompDirectiveNoFileComp))
 

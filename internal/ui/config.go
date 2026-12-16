@@ -24,10 +24,13 @@ type Config struct {
 	// GenerateKeypair requests to generate ad-hoc keypair
 	GenerateKeypair bool
 
-	// GenerateKeypairType selects the generated key type, valid: rsa, ed25519
+	// GenerateKeypairType selects the generated key type, valid: ecdsa,
+	// ed25519, rsa
 	GenerateKeypairType string
 
-	// GenerateKeypairSize selects the generated key size, only valid for rsa
+	// GenerateKeypairSize selects the generated key size: 256, 384 or 521 for
+	// ecdsa, bits for rsa, unused for ed25519. Zero selects the default of the
+	// key type.
 	GenerateKeypairSize int
 
 	// WriteCert writes certificate to <IdentityFile>-cert.pub
@@ -63,8 +66,10 @@ type Config struct {
 	// ExcludePrincipals requests only principals not matching the pattern to be included
 	ExcludePrincipals string
 
-	// SigningOption sets an optional flag to be used in signing. This is only used if the CA's key is RSA.
-	// If not, this option is silently ignored. Valid values: rsa-sha2-256 and rsa-sha2-512
+	// SigningOption sets an optional flag to be used in signing. Only used if
+	// the CA's key is RSA; otherwise it is logged and ignored. Valid values:
+	// rsa-sha2-256, rsa-sha2-512 and ssh-rsa, which servers refuse unless
+	// configured to allow SHA-1 signatures.
 	SigningOption string
 
 	// MaxPrincipalsPerCertificate is an optional argument that instructs the server to put maximum of N principals
