@@ -59,10 +59,10 @@ fmt: $(GOLANGCI_LINT)
 fmt-check: $(GOLANGCI_LINT)
 	$(GOLANGCI_LINT) fmt --diff ./...
 
-# govulncheck, filtering two known database false positives (scripts/vuln.sh).
 .PHONY: vuln
 vuln: $(GOVULNCHECK)
-	scripts/vuln.sh $(GOVULNCHECK)
+	$(GOVULNCHECK) ./...
+	GOOS=windows $(GOVULNCHECK) ./...
 
 .PHONY: dist
 dist:
