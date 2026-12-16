@@ -1417,7 +1417,8 @@ func iterAgentKeys(agentClient agent.Agent, fn func(key ssh.PublicKey, comment s
 	for _, key := range keys {
 		tmp, err := ssh.ParsePublicKey(key.Marshal())
 		if err != nil {
-			return fmt.Errorf("unexpected error: %w", err)
+			Log.WithError(err).WithField("format", key.Format).Debug("skipping unsupported key on agent")
+			continue
 		}
 		if err := fn(tmp, key.Comment); err != nil {
 			return err

@@ -65,7 +65,7 @@ func (a *filteringAgent) List() ([]*agent.Key, error) {
 	for _, rawKey := range keys {
 		key, err := ssh.ParsePublicKey(rawKey.Marshal())
 		if err != nil {
-			return nil, err
+			continue
 		}
 		if a.isAdded(fingerprintSHA256(key)) {
 			out = append(out, rawKey)

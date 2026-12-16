@@ -1,4 +1,4 @@
-GO_VERSION = 1.27.4
+GO_VERSION = 1.27.5
 GORELEASER_VERSION = v2.19.0
 GOLANGCI_LINT_VERSION = v2.15.0
 GOVULNCHECK_VERSION = v1.9.0
@@ -59,10 +59,10 @@ fmt: $(GOLANGCI_LINT)
 fmt-check: $(GOLANGCI_LINT)
 	$(GOLANGCI_LINT) fmt --diff ./...
 
-# govulncheck, filtering two known database false positives (scripts/vuln.sh).
 .PHONY: vuln
 vuln: $(GOVULNCHECK)
-	scripts/vuln.sh $(GOVULNCHECK)
+	$(GOVULNCHECK) ./...
+	GOOS=windows $(GOVULNCHECK) ./...
 
 .PHONY: dist
 dist:
