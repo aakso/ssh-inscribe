@@ -658,3 +658,36 @@ func TestServerMessage(t *testing.T) {
 	res = (&resty.Response{RawResponse: &http.Response{}}).SetBody([]byte("bad\x1b[2Jthing\n"))
 	assert.Equal(t, `bad\x1b[2Jthing`, serverMessage(res))
 }
+
+type stubListAgent struct {
+	agent.Agent
+	keys []*agent.Key
+}
+
+func (s *stubListAgent) List() ([]*agent.Key, error) {
+	return s.keys, nil
+}
+
+func TestIterAgentKeysSkipsUnsupported(t *testing.T) {
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	sshPub, err := ssh.NewPublicKey(pub)
+	require.NoError(t, err)
+
+	dsaBlob := ssh.Marshal(struct {
+		Type string
+		Body []byte
+	}{Type: "ssh-dss", Body: []byte{1, 2, 3}})
+	stub := &stubListAgent{keys: []*agent.Key{
+		{Format: "ssh-dss", Blob: dsaBlob, Comment: "legacy-dsa"},
+		{Format: sshPub.Type(), Blob: sshPub.Marshal(), Comment: "good-key"},
+	}}
+
+	var seen []string
+	err = iterAgentKeys(stub, func(key ssh.PublicKey, comment string) error {
+		seen = append(seen, key.Type()+":"+comment)
+		return nil
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{ssh.KeyAlgoED25519 + ":good-key"}, seen)
+}

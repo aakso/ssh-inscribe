@@ -428,3 +428,46 @@ func Test_filteringAgent_SignWithFlags(t *testing.T) {
 	_, err = client.Extension("session-bind@openssh.com", nil)
 	assert.ErrorIs(t, err, agent.ErrExtensionUnsupported)
 }
+
+type agentWithExtraKeys struct {
+	agent.Agent
+	extra []*agent.Key
+}
+
+func (a *agentWithExtraKeys) List() ([]*agent.Key, error) {
+	keys, err := a.Agent.List()
+	if err != nil {
+		return nil, err
+	}
+	return append(append([]*agent.Key(nil), a.extra...), keys...), nil
+}
+
+func Test_filteringAgent_SkipsUnsupportedKeys(t *testing.T) {
+	ta := agent.NewKeyring()
+	deps := testDeps(t)
+	deps.addCertsToAgent(t, ta, false)
+
+	// Wire-encoded ssh-dss key blob; x/crypto v0.59+ rejects DSA in ParsePublicKey.
+	dsaBlob := ssh.Marshal(struct {
+		Type string
+		Body []byte
+	}{Type: "ssh-dss", Body: []byte{1, 2, 3}})
+	wrapped := &agentWithExtraKeys{
+		Agent: ta,
+		extra: []*agent.Key{{Format: "ssh-dss", Blob: dsaBlob, Comment: "legacy-dsa"}},
+	}
+
+	ca1, err := ssh.NewSignerFromKey(deps.ca1)
+	require.NoError(t, err)
+	fa := New(wrapped, ca1.PublicKey(), "", "")
+
+	listed, err := fa.List()
+	require.NoError(t, err)
+	assert.Len(t, listed, 3)
+
+	sig, err := fa.Sign(deps.ca1Cert2Ed25519, []byte("data"))
+	require.NoError(t, err)
+	assert.NoError(t, deps.ca1Cert2Ed25519.Key.Verify([]byte("data"), sig))
+
+	require.NoError(t, fa.RemoveAll())
+}
