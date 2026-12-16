@@ -26,7 +26,7 @@ require (
 	github.com/vjeantet/ldapserver v1.0.1
 	go.yaml.in/yaml/v2 v2.4.4
 	golang.org/x/crypto v0.60.0
-	golang.org/x/oauth2 v0.37.0
+	golang.org/x/oauth2 v0.38.0
 	golang.org/x/term v0.48.0
 	sigs.k8s.io/yaml v1.6.0
 )
