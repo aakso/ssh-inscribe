@@ -441,7 +441,13 @@ func TestShallowCertChecker(t *testing.T) {
 
 	now := util.CertTimestamp(time.Now())
 	mk := func(after, before uint64, signer ssh.Signer) *ssh.Certificate {
-		cert := &ssh.Certificate{Key: userKey, CertType: ssh.UserCert, ValidAfter: after, ValidBefore: before}
+		cert := &ssh.Certificate{
+			Key:             userKey,
+			CertType:        ssh.UserCert,
+			ValidPrincipals: []string{"alice"},
+			ValidAfter:      after,
+			ValidBefore:     before,
+		}
 		require.NoError(t, cert.SignCert(rand.Reader, signer))
 		return cert
 	}
