@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -27,7 +28,7 @@ func TestReadLine(t *testing.T) {
 		"":              "",
 	} {
 		got, err := readLine(strings.NewReader(in))
-		assert.NoError(t, err)
+		require.NoError(t, err)
 		assert.Equal(t, want, string(got), "input %q", in)
 	}
 }

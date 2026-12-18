@@ -118,48 +118,32 @@ func Test_filteringAgent_Add(t *testing.T) {
 	deps.addCertsToAgent(t, ta, true)
 
 	taKeys, err := ta.List()
-	if !assert.NoError(t, err) {
-		return
-	}
+	require.NoError(t, err)
 	lenTaKeys := len(taKeys)
 
 	ca1, err := ssh.NewSignerFromKey(deps.ca1)
-	if !assert.NoError(t, err) {
-		return
-	}
+	require.NoError(t, err)
 	fa := New(ta, ca1.PublicKey(), "", "")
-	if !assert.NoError(t, fa.Add(agent.AddedKey{PrivateKey: deps.ca2CertRsaKey, Certificate: deps.ca2CertRsa})) {
-		return
-	}
-	if !assert.NoError(t, fa.Add(agent.AddedKey{PrivateKey: deps.ca2CertRsaKey})) {
-		return
-	}
+	require.NoError(t, fa.Add(agent.AddedKey{PrivateKey: deps.ca2CertRsaKey, Certificate: deps.ca2CertRsa}))
+	require.NoError(t, fa.Add(agent.AddedKey{PrivateKey: deps.ca2CertRsaKey}))
 
 	taKeys, err = ta.List()
-	if !assert.NoError(t, err) {
-		return
-	}
+	require.NoError(t, err)
 	assert.Len(t, taKeys, lenTaKeys+2)
 
 	agentKeys, err := fa.List()
-	if !assert.NoError(t, err) {
-		return
-	}
+	require.NoError(t, err)
 	var addedCertFound bool
 	for _, agentKey := range agentKeys {
 		key, err := ssh.ParsePublicKey(agentKey.Blob)
-		if !assert.NoError(t, err) {
-			return
-		}
+		require.NoError(t, err)
 		if cert, ok := key.(*ssh.Certificate); ok {
 			if bytes.Equal(cert.Marshal(), deps.ca2CertRsa.Marshal()) {
 				addedCertFound = true
 			}
 		} else {
 			addedKey, err := ssh.NewSignerFromKey(deps.ca2CertRsaKey)
-			if !assert.NoError(t, err) {
-				return
-			}
+			require.NoError(t, err)
 			assert.True(t, bytes.Equal(addedKey.PublicKey().Marshal(), key.Marshal()))
 		}
 	}
@@ -173,20 +157,14 @@ func Test_filteringAgent_List(t *testing.T) {
 
 	t.Run("Ca1_SignAlgo_RSA_SHA2_512", func(t *testing.T) {
 		ca1, err := ssh.NewSignerFromKey(deps.ca1)
-		if !assert.NoError(t, err) {
-			return
-		}
+		require.NoError(t, err)
 		fa := New(ta, ca1.PublicKey(), ssh.KeyAlgoRSASHA512, "")
 		agentKeys, err := fa.List()
-		if !assert.NoError(t, err) {
-			return
-		}
+		require.NoError(t, err)
 		assert.Len(t, agentKeys, 2)
 		for _, agentKey := range agentKeys {
 			key, err := ssh.ParsePublicKey(agentKey.Blob)
-			if !assert.NoError(t, err) {
-				return
-			}
+			require.NoError(t, err)
 			if !assert.IsType(t, &ssh.Certificate{}, key) {
 				return
 			}
@@ -196,20 +174,14 @@ func Test_filteringAgent_List(t *testing.T) {
 	})
 	t.Run("Ca1_SignAlgo_RSA_SHA2_512_KeyType_ED25519", func(t *testing.T) {
 		ca1, err := ssh.NewSignerFromKey(deps.ca1)
-		if !assert.NoError(t, err) {
-			return
-		}
+		require.NoError(t, err)
 		fa := New(ta, ca1.PublicKey(), ssh.KeyAlgoRSASHA512, ssh.KeyAlgoED25519)
 		agentKeys, err := fa.List()
-		if !assert.NoError(t, err) {
-			return
-		}
+		require.NoError(t, err)
 		assert.Len(t, agentKeys, 1)
 		for _, agentKey := range agentKeys {
 			key, err := ssh.ParsePublicKey(agentKey.Blob)
-			if !assert.NoError(t, err) {
-				return
-			}
+			require.NoError(t, err)
 			if !assert.IsType(t, &ssh.Certificate{}, key) {
 				return
 			}
@@ -219,20 +191,14 @@ func Test_filteringAgent_List(t *testing.T) {
 	})
 	t.Run("Ca2_SignAlgo_ED25519_KeyType_RSA", func(t *testing.T) {
 		ca2, err := ssh.NewSignerFromKey(deps.ca2)
-		if !assert.NoError(t, err) {
-			return
-		}
+		require.NoError(t, err)
 		fa := New(ta, ca2.PublicKey(), ssh.KeyAlgoED25519, ssh.KeyAlgoRSA)
 		agentKeys, err := fa.List()
-		if !assert.NoError(t, err) {
-			return
-		}
+		require.NoError(t, err)
 		assert.Len(t, agentKeys, 1)
 		for _, agentKey := range agentKeys {
 			key, err := ssh.ParsePublicKey(agentKey.Blob)
-			if !assert.NoError(t, err) {
-				return
-			}
+			require.NoError(t, err)
 			if !assert.IsType(t, &ssh.Certificate{}, key) {
 				return
 			}
@@ -248,31 +214,19 @@ func Test_filteringAgent_Remove(t *testing.T) {
 	deps.addCertsToAgent(t, ta, true)
 
 	taKeys, err := ta.List()
-	if !assert.NoError(t, err) {
-		return
-	}
+	require.NoError(t, err)
 	lenTaKeys := len(taKeys)
 
 	ca1, err := ssh.NewSignerFromKey(deps.ca1)
-	if !assert.NoError(t, err) {
-		return
-	}
+	require.NoError(t, err)
 	fa := New(ta, ca1.PublicKey(), "", "")
-	if !assert.NoError(t, fa.Add(agent.AddedKey{PrivateKey: deps.ca2CertRsaKey})) {
-		return
-	}
+	require.NoError(t, fa.Add(agent.AddedKey{PrivateKey: deps.ca2CertRsaKey}))
 	signer, err := ssh.NewSignerFromKey(deps.ca2CertRsaKey)
-	if !assert.NoError(t, err) {
-		return
-	}
-	if !assert.NoError(t, fa.Remove(signer.PublicKey())) {
-		return
-	}
+	require.NoError(t, err)
+	require.NoError(t, fa.Remove(signer.PublicKey()))
 
 	taKeys, err = ta.List()
-	if !assert.NoError(t, err) {
-		return
-	}
+	require.NoError(t, err)
 
 	assert.Len(t, taKeys, lenTaKeys)
 }
@@ -283,39 +237,26 @@ func Test_filteringAgent_RemoveAll(t *testing.T) {
 	deps.addCertsToAgent(t, ta, true)
 
 	taKeys, err := ta.List()
-	if !assert.NoError(t, err) {
-		return
-	}
+	require.NoError(t, err)
 	lenTaKeys := len(taKeys)
 
 	ca1, err := ssh.NewSignerFromKey(deps.ca1)
-	if !assert.NoError(t, err) {
-		return
-	}
+	require.NoError(t, err)
 	fa := New(ta, ca1.PublicKey(), "", "")
 	faKeys, err := ta.List()
-	if !assert.NoError(t, err) {
-		return
-	}
+	require.NoError(t, err)
 	lenFaKeys := len(faKeys)
 
-	if !assert.NoError(t, fa.Add(agent.AddedKey{PrivateKey: deps.ca2CertRsaKey})) {
-		return
-	}
-	if !assert.NoError(t, fa.RemoveAll()) {
-		return
-	}
+	require.NoError(t, fa.Add(agent.AddedKey{PrivateKey: deps.ca2CertRsaKey}))
+	require.NoError(t, fa.RemoveAll())
 
 	taKeys, err = ta.List()
-	if !assert.NoError(t, err) {
-		return
-	}
+	require.NoError(t, err)
 	assert.Len(t, taKeys, lenTaKeys)
 
 	faKeys, err = ta.List()
-	if !assert.NoError(t, err) {
-		return
-	}
+	require.NoError(t, err)
+
 	assert.Len(t, faKeys, lenFaKeys)
 }
 
@@ -325,9 +266,7 @@ func Test_filteringAgent_Sign(t *testing.T) {
 	deps.addCertsToAgent(t, ta, false)
 
 	ca1, err := ssh.NewSignerFromKey(deps.ca1)
-	if !assert.NoError(t, err) {
-		return
-	}
+	require.NoError(t, err)
 
 	fa := New(ta, ca1.PublicKey(), "", "")
 
@@ -354,9 +293,7 @@ func Test_filteringAgent_AddPropagatesErrors(t *testing.T) {
 	ta := agent.NewKeyring()
 	assert.NoError(t, ta.Lock([]byte("passphrase")))
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if !assert.NoError(t, err) {
-		return
-	}
+	require.NoError(t, err)
 	fa := New(ta, nil, "", "")
 	assert.Error(t, fa.Add(agent.AddedKey{PrivateKey: key}), "a failed add must not be reported as success")
 }

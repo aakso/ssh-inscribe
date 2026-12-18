@@ -22,6 +22,7 @@ linters:
     - prealloc
     - predeclared
     - revive
+    - testifylint
     - thelper
     - unconvert
     - unparam
@@ -58,6 +59,9 @@ linters:
         - name: unused-parameter
         - name: var-declaration
         - name: var-naming
+    testifylint:
+      disable:
+        - require-error # many false positives in our use
 
 formatters:
   enable:

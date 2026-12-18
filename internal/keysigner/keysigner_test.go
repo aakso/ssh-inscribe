@@ -249,9 +249,7 @@ func TestAddEncryptedSigningKey(t *testing.T) {
 		Passphrase: passphrase,
 		Format:     sshkeys.FormatOpenSSHv1,
 	})
-	if !assert.NoError(t, err) {
-		return
-	}
+	require.NoError(t, err)
 	assert.True(t, wait(srv.AgentPing))
 	assert.NoError(t, srv.AddSigningKey(encryptedKey, passphrase, "test-ca"))
 	assert.Error(t, srv.AddSigningKey(encryptedKey, passphrase, "test-ca"))
@@ -347,11 +345,11 @@ func TestAddSmartCard(t *testing.T) {
 	err := srv.AddSmartcard(smartCardID, smartCardPin)
 	if assert.NoError(t, err) {
 		assert.True(t, wait(srv.Ready))
-		assert.True(t, len(srv.knownSmartCardKeys) > 0)
+		assert.NotEmpty(t, srv.knownSmartCardKeys)
 	}
 	err = srv.RemoveSmartcard(smartCardID)
 	assert.NoError(t, err)
-	assert.True(t, len(srv.knownSmartCardKeys) == 0)
+	assert.Empty(t, srv.knownSmartCardKeys)
 }
 
 // This test assumes there is usable key on the smartcard
@@ -367,7 +365,7 @@ func TestSmartCardSessionRecovery(t *testing.T) {
 	err := srv.AddSmartcard(smartCardID, smartCardPin)
 	if assert.NoError(t, err) {
 		assert.True(t, wait(srv.Ready))
-		assert.True(t, len(srv.knownSmartCardKeys) > 0)
+		assert.NotEmpty(t, srv.knownSmartCardKeys)
 	}
 
 	// Simulate failure

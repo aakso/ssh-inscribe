@@ -13,6 +13,7 @@ import (
 	"github.com/go-ldap/ldap/v3"
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/vjeantet/ldapserver"
 
 	"github.com/aakso/ssh-inscribe/internal/auth"
@@ -211,9 +212,7 @@ func TestStartTLSIsEnforced(t *testing.T) {
 	conf := testConf
 	conf.ServerURL = testConf.ServerURL + "/?startTLS=true"
 	inst, err := New(&conf)
-	if !assert.NoError(t, err) {
-		return
-	}
+	require.NoError(t, err)
 	actx, ok := inst.Authenticate(nil, &auth.Credentials{
 		UserIdentifier: TestUser,
 		Secret:         []byte(TestPassword),
