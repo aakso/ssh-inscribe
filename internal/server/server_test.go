@@ -92,9 +92,7 @@ func TestServeTLS(t *testing.T) {
 			"x.example.org": "wild.example.org",
 		} {
 			conn, err := dial(serverName, 0)
-			if !assert.NoError(t, err) {
-				continue
-			}
+			require.NoError(t, err)
 			peer := conn.ConnectionState().PeerCertificates[0]
 			_ = conn.Close()
 			assert.Equal(t, want, peer.Subject.CommonName, serverName)

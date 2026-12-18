@@ -691,9 +691,7 @@ func TestJWTClaimsAreNotSharedBetweenRequests(t *testing.T) {
 
 	call := func(actx *auth.AuthContext) map[string]string {
 		ss, err := sa.makeToken(actx).SignedString(key)
-		if !assert.NoError(t, err) {
-			return nil
-		}
+		require.NoError(t, err)
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/claims", nil)
 		req.Header.Set("X-Auth", "Bearer "+ss)
 		rec := httptest.NewRecorder()
@@ -721,9 +719,7 @@ func TestSignDropsUnsafePrincipals(t *testing.T) {
 	hook := logtest.NewLocal(Log.Logger)
 	t.Cleanup(hook.Reset)
 	withAPI(t, func(e *echo.Echo, signapi *SignAPI) {
-		if !assert.NoError(t, signapi.signer.AddSigningKey(testCaPrivatePem, nil, "")) {
-			return
-		}
+		require.NoError(t, signapi.signer.AddSigningKey(testCaPrivatePem, nil, ""))
 		sign := func(principals ...string) *httptest.ResponseRecorder {
 			actx := &auth.AuthContext{Status: auth.StatusCompleted, Principals: principals}
 			ss, _ := signapi.makeToken(actx).SignedString(signapi.tkey)
@@ -833,9 +829,7 @@ func TestConcurrentSignRequestsKeepIdentities(t *testing.T) {
 				return
 			}
 			k, _, _, _, err := ssh.ParseAuthorizedKey(rec.Body.Bytes())
-			if !assert.NoError(t, err) {
-				return
-			}
+			require.NoError(t, err)
 			cert := k.(*ssh.Certificate)
 			assert.Equal(t, []string{u.name}, cert.ValidPrincipals)
 			assert.Equal(t, map[string]string{"permit-" + u.name: ""}, cert.Extensions)

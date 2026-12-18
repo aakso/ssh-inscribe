@@ -18,9 +18,7 @@ func TestCheckSocketPath(t *testing.T) {
 
 	sock := filepath.Join(dir, "agent.sock")
 	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", sock)
-	if !assert.NoError(t, err) {
-		return
-	}
+	require.NoError(t, err)
 	defer func() { _ = ln.Close() }()
 	assert.NoError(t, CheckSocketPath(sock))
 

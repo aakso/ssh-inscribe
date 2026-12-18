@@ -8,6 +8,7 @@ import (
 
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/aakso/ssh-inscribe/internal/auth"
@@ -135,6 +136,6 @@ func TestDummyHashMatchesDefaultCost(t *testing.T) {
 	// Unknown users are compared against dummyHash to take as long as known
 	// users with a default cost hash.
 	cost, err := bcrypt.Cost(dummyHash)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	assert.Equal(t, bcrypt.DefaultCost, cost)
 }

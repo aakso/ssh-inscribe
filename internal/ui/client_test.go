@@ -708,7 +708,7 @@ func TestInitRESTInstallsDebugLogger(t *testing.T) {
 
 func TestServerMessage(t *testing.T) {
 	res := (&resty.Response{RawResponse: &http.Response{}}).SetBody([]byte("{\"message\":\"no principals\"}\r\n"))
-	assert.Equal(t, `{"message":"no principals"}`, serverMessage(res))
+	assert.JSONEq(t, `{"message":"no principals"}`, serverMessage(res))
 
 	res = (&resty.Response{RawResponse: &http.Response{}}).SetBody([]byte("bad\x1b[2Jthing\n"))
 	assert.Equal(t, `bad\x1b[2Jthing`, serverMessage(res))

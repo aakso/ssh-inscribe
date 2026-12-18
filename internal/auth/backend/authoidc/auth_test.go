@@ -113,7 +113,7 @@ func TestIncompletedAuth(t *testing.T) {
 	assert := assert.New(t)
 	newctx, _ := ab.Authenticate(nil, &auth.Credentials{})
 	newctx, _ = ab.Authenticate(newctx, &auth.Credentials{})
-	assert.Equal(newctx.Status, auth.StatusPending)
+	assert.Equal(auth.StatusPending, newctx.Status)
 }
 
 func TestChainedAuthCtx(t *testing.T) {
@@ -179,9 +179,7 @@ func TestAuthURLHasPKCEAndNonce(t *testing.T) {
 		return
 	}
 	u, err := url.Parse(newctx.GetMetaString(auth.MetaFederationAuthURL))
-	if !assert.NoError(t, err) {
-		return
-	}
+	require.NoError(t, err)
 	q := u.Query()
 	assert.Equal(t, "S256", q.Get("code_challenge_method"))
 	assert.NotEmpty(t, q.Get("code_challenge"))
@@ -237,17 +235,13 @@ func TestFederationCallback(t *testing.T) {
 
 	ab.oauthConfig.Endpoint.TokenURL = tsrv.URL
 	err = ab.FederationCallback(params)
-	if !assert.NoError(err) {
-		return
-	}
+	require.NoError(t, err)
 	err = ab.FederationCallback(params)
 	assert.Error(err, "a second callback for the same state must be rejected")
 
 	newctx, ok = ab.Authenticate(newctx, &auth.Credentials{})
 	assert.True(ok)
-	if !assert.NotNil(newctx) {
-		return
-	}
+	require.NotNil(t, newctx)
 	assert.Equal(auth.StatusCompleted, newctx.Status)
 	assert.Equal(userName, newctx.SubjectName)
 	assert.Equal(groups, newctx.Principals)
@@ -306,7 +300,7 @@ func TestEmailPrincipalRequiresVerifiedEmail(t *testing.T) {
 			actx, ok, err := runFlow(t, ab, func(nonce string) *testIDClaims {
 				return &testIDClaims{Name: "x", Email: "victim@example.com", EmailVerified: tc.verified, Nonce: nonce}
 			})
-			assert.NoError(t, err)
+			require.NoError(t, err)
 			assert.Equal(t, tc.ok, ok)
 			if tc.ok && assert.NotNil(t, actx) {
 				assert.Equal(t, []string{"victim@example.com"}, actx.Principals)
@@ -350,7 +344,7 @@ func TestUnsafePrincipalsAreDropped(t *testing.T) {
 	actx, ok, err := runFlow(t, ab, func(nonce string) *testIDClaims {
 		return &testIDClaims{Name: "x", Groups: []string{"devs", "evil,admins", "bad\nline"}, Nonce: nonce}
 	})
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	if assert.True(t, ok) {
 		assert.Equal(t, []string{"devs"}, actx.Principals)
 	}

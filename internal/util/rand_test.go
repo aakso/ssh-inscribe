@@ -23,6 +23,6 @@ func TestRandAlphanumeric(t *testing.T) {
 }
 
 func TestRandB64(t *testing.T) {
-	assert.NotEqual(t, RandB64(32), RandB64(32))
+	assert.NotEqual(t, RandB64(32), RandB64(32)) //nolint:testifylint // false positive
 	assert.Len(t, RandBytes(17), 17)
 }
