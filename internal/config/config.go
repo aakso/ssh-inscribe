@@ -8,7 +8,7 @@ import (
 
 	"github.com/go-viper/mapstructure/v2"
 	"github.com/mitchellh/copystructure"
-	"sigs.k8s.io/yaml"
+	"sigs.k8s.io/yaml" // YAML 1.1 scalars (yes/no/on/off) keep existing configs working.
 )
 
 var globalConfig = make(map[string]any)
