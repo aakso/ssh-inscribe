@@ -69,3 +69,8 @@ formatters:
         - standard
         - default
         - prefix(github.com/aakso/ssh-inscribe)
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+  uniq-by-line: false
