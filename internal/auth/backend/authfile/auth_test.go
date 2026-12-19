@@ -77,6 +77,8 @@ users:
 		Realm: "test",
 	})
 	assert.NoError(err)
+	assert.Equal(map[string]string{"force-command": "/bin/true"}, auth.users["user2"].criticalOptions())
+	assert.Equal(map[string]string{"source-address": "10.0.0.0/8"}, auth.users["user4"].criticalOptions())
 	testAuth = auth
 }
 
